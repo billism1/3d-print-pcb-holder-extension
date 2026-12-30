@@ -114,6 +114,13 @@ hand_screw_blind_overshoot = 0.5;   // mm past bolt axis (into inside boss mater
 // between the inlet (ID) and the boss OD.
 top_boss_wall = 2.1;   // mm - radial wall of the boss tube
 
+// Slope of the chamfers under the top boss and the inside boss / nut holder,
+// which let both print without support. Measured from vertical: larger gives
+// a smaller chamfer but a harder overhang to print. 55 matches the slope
+// under the long arm's side nut holder, which prints without support. Use 50
+// or 45 if the underside droops.
+chamfer_overhang_angle = 55;   // deg from vertical
+
 // Rounded edges (matches the look of the original arm in the photo):
 // - edge_corner_radius rounds the two -X (PCB-facing) vertical edges, the
 //   ones running the full sleeve+upper-body height.
@@ -422,6 +429,60 @@ module top_boss() {
             cylinder(d = retainer_boss_od, h = retainer_boss_protrude);
 }
 
+// Top boss with self-supporting taper. Hull pulls the boss's underside down
+// to a point inside the body -X wall, so it prints without support and uses
+// little filament.
+module top_boss_supported() {
+    // Lowest point that keeps every face of the taper within
+    // chamfer_overhang_angle. The faces fan out from the point like a cone.
+    // A cone of that half-angle clears the boss's front rim when it touches a
+    // sphere, centered on the boss at the wall, that passes through the rim.
+    // (Boss protrusion / tan(angle) is only enough straight below the boss;
+    // the flanks beside it would come out about 2 deg too flat.)
+    rim_distance = sqrt(pow(retainer_boss_od / 2, 2) + pow(retainer_boss_protrude, 2));
+    z_anchor     = upper_bolt_z - rim_distance / sin(chamfer_overhang_angle);
+    hull() {
+        top_boss();
+        // The body widens toward the bottom, so this point is inside the wall.
+        translate([top_boss_x_face, 0, z_anchor])
+            cube(eps, center = true);
+    }
+}
+
+// Inside cluster (cyl boss + nut holder) with self-supporting taper. Hull
+// blends both pieces into a single body and pulls the underside down to a
+// point inside the cavity -X wall, below the bolt hole, so the cluster
+// prints without support and uses little filament.
+// The taper ends well above the sleeve ceiling, which stays flat and clear.
+module inside_cluster_supported() {
+    // Depth of the point inside the -X wall, for a clean union.
+    overlap = wall_thickness / 2;
+
+    cluster_bottom_z = upper_bolt_z - max(inside_boss_od / 2, nut_holder_z / 2);
+    cluster_tip_x    = -cavity_x_at_ub / 2 + max(inside_boss_length, nut_holder_x);
+
+    // Drop that puts the steepest line of the underside, from the cluster's
+    // +X tip to the point in the -X wall, at chamfer_overhang_angle.
+    // That wall leans away by x_taper_rate / 2 per mm of drop, so:
+    //   run at zero drop + z_drop * x_taper_rate / 2 = z_drop * tan(angle)
+    run_at_zero_drop = cluster_tip_x
+                     + (upper_x_base - x_taper_rate * cluster_bottom_z) / 2
+                     + overlap;
+    z_drop   = run_at_zero_drop / (tan(chamfer_overhang_angle) - x_taper_rate / 2);
+    z_anchor = cluster_bottom_z - z_drop;
+
+    // The point follows the cavity -X face at its own Z. Reusing the face
+    // from upper_bolt_z would leave the tip hanging in the cavity.
+    anchor_x = -(upper_x_base - x_taper_rate * z_anchor) / 2 - overlap;
+
+    hull() {
+        inside_cyl_boss();
+        nut_holder();
+        translate([anchor_x, 0, z_anchor])
+            cube(eps, center = true);
+    }
+}
+
 // Top boss inlet: hollows the external boss into a tube (stubby pipe) so
 // the PCB bracket's round peg can insert into it. Cuts a cylindrical pocket
 // through the full boss protrusion, stopping at top_boss_x_face (the boss's
@@ -616,16 +677,14 @@ module extension_piece() {
         union() {
             sleeve_shell();
             upper_body();
-            top_boss();
-            // Hull blends the rectangular nut holder block into the
-            // cylindrical inside boss so the exterior transitions smoothly
-            // (no sharp 90° corner between block and cylinder). The
-            // interior nut nook and bolt hole are still subtracted below,
-            // so the rectangular nut pocket is preserved.
-            hull() {
-                inside_cyl_boss();
-                nut_holder();
-            }
+            top_boss_supported();
+            // Inside cluster (cyl boss + nut holder) with self-supporting
+            // taper. Hull blends the boss into the rectangular block (no
+            // sharp 90° corner between them) and tapers both down to a
+            // point on the cavity wall so they print without support. The interior nut
+            // nook and bolt hole are still subtracted below, so the
+            // rectangular nut pocket is preserved.
+            inside_cluster_supported();
             snap_fit_lip_wedge(+1);
             snap_fit_lip_wedge(-1);
             snap_fit_wall_extension(+1);

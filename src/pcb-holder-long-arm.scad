@@ -58,7 +58,7 @@ body_x_top    = 18.5;     // mm
 body_y_top    = 20;     // mm
 
 // Total body height: tapered tube from the rail base up to the top cap
-body_height = 164;   // mm
+body_height = 146;   // mm
 
 wall_thickness = 3;  // mm
 
@@ -102,6 +102,13 @@ hand_screw_blind_overshoot = 0.5;   // mm past bolt axis (into inside boss mater
 // round peg can insert into it. Wall thickness is the radial material left
 // between the inlet (ID) and the boss OD.
 top_boss_wall = 2.1;   // mm - radial wall of the boss tube
+
+// Slope of the chamfers under the top boss and the inside boss / nut holder,
+// which let both print without support. Measured from vertical: larger gives
+// a smaller chamfer but a harder overhang to print. 55 matches the slope
+// under the side nut holder, which prints without support. Use 50 or 45 if
+// the underside droops.
+chamfer_overhang_angle = 55;   // deg from vertical
 
 // Rounded edges (matches the look of the original arm in the photo):
 // - edge_corner_radius rounds the two -X (PCB-facing) vertical edges, the
@@ -188,6 +195,11 @@ screw_plate_screw_d = 4;       // mm - mounting screw diameter
 // along the rail. Reuses the same nut and screw size as the upper hand-screw.
 side_nut_holder_x_size = screw_plate_x / 2;   // mm - X width (matches the empty area span)
 side_nut_holder_corner_r = 1.5;               // mm - radius rounding all block edges/corners
+// Wall around the side nut nook: floor, ceiling, and the outer screw-face
+// wall get this thickness. The inner wall against the rail base stays at
+// nut_holder_wall_thickness (it is backed by the rail base wall), and the
+// -X back wall is set by side_nut_holder_x_size.
+side_nut_holder_wall_thickness = 2.5;         // mm
 
 // Plastic pin between the rail-locking hand-screw and the rail. The screw
 // pushes the pin head; the pin shaft passes through the rail base outer
@@ -290,10 +302,14 @@ rail_base_center_z = (rail_base_top_z + rail_base_bot_z) / 2;
 // Side nut holder derived dimensions. The block sits on the outer Y face of
 // the rail base (on the half-width plate's Y side), centered in X on the
 // missing-half empty area, and centered in Z on the rail (so the screw axis
-// runs through the rail).
-side_nut_holder_y_size   = hand_screw_nut_thick + 2 * nut_nook_y_clear
-                           + 2 * nut_holder_wall_thickness;
-side_nut_holder_z_size   = nut_holder_z;
+// runs through the rail). The block is the nut nook plus
+// nut_holder_wall_thickness on the inner Y side (against the rail base) and
+// side_nut_holder_wall_thickness on the outer Y side and both Z sides.
+side_nut_nook_y_size     = hand_screw_nut_thick + 2 * nut_nook_y_clear;
+side_nut_nook_z_size     = hand_screw_nut_af    + 2 * nut_nook_z_clear;
+side_nut_holder_y_size   = nut_holder_wall_thickness + side_nut_nook_y_size
+                           + side_nut_holder_wall_thickness;
+side_nut_holder_z_size   = side_nut_nook_z_size + 2 * side_nut_holder_wall_thickness;
 side_nut_holder_x_center = -wall_x_trim / 2
                            - screw_plate_half_x_keep * screw_plate_x / 4;
 side_nut_holder_y_inner  = screw_plate_half_y_dir * rail_base_outer_y / 2;
@@ -302,6 +318,10 @@ side_nut_holder_y_center = side_nut_holder_y_inner
 side_nut_holder_y_outer  = side_nut_holder_y_inner
                            + screw_plate_half_y_dir * side_nut_holder_y_size;
 side_nut_holder_z_center = rail_base_center_z;
+// Nut nook Y center: one nut_holder_wall_thickness out from the rail base face.
+side_nut_nook_y_center   = side_nut_holder_y_inner
+                           + screw_plate_half_y_dir
+                             * (nut_holder_wall_thickness + side_nut_nook_y_size / 2);
 
 // Side nut holder pin-bore stages along the screw Y axis:
 //   1) Outer hole: full-bore through both block walls and the nut nook —
@@ -487,51 +507,56 @@ module top_boss() {
             cylinder(d = retainer_boss_od, h = retainer_boss_protrude);
 }
 
-// Top boss with self-supporting taper. Hull adds a 45° wedge below the
-// boss anchored to the body -X wall at a lower Z so the boss's underside
-// prints without support material.
+// Top boss with self-supporting taper. Hull pulls the boss's underside down
+// to a point inside the body -X wall, so it prints without support and uses
+// little filament.
 module top_boss_supported() {
-    z_anchor = upper_bolt_z - retainer_boss_od / 2 - retainer_boss_protrude;
+    // Lowest point that keeps every face of the taper within
+    // chamfer_overhang_angle. The faces fan out from the point like a cone.
+    // A cone of that half-angle clears the boss's front rim when it touches a
+    // sphere, centered on the boss at the wall, that passes through the rim.
+    // (Boss protrusion / tan(angle) is only enough straight below the boss;
+    // the flanks beside it would come out about 2 deg too flat.)
+    rim_distance = sqrt(pow(retainer_boss_od / 2, 2) + pow(retainer_boss_protrude, 2));
+    z_anchor     = upper_bolt_z - rim_distance / sin(chamfer_overhang_angle);
     hull() {
         top_boss();
-        // Y-aligned anchor strip at the body wall, lower Z. Y extent
-        // matches the boss so the wedge is symmetric in Y.
-        translate([top_boss_x_face, -retainer_boss_od / 2, z_anchor])
-            cube([eps, retainer_boss_od, eps]);
+        // The body widens toward the bottom, so this point is inside the wall.
+        translate([top_boss_x_face, 0, z_anchor])
+            cube(eps, center = true);
     }
 }
 
 // Inside cluster (cyl boss + nut holder) with self-supporting taper. Hull
-// blends both pieces into a single body and pulls them down at 45° to a
-// shared anchor on the cavity -X wall. Replaces the bare cyl_boss + nut_holder
-// hull in long_arm() so both pieces print without support.
+// blends both pieces into a single body and pulls the underside down to a
+// point inside the cavity -X wall, below the bolt hole, so the cluster
+// prints without support and uses little filament. Replaces the bare
+// cyl_boss + nut_holder hull in long_arm().
 module inside_cluster_supported() {
-    cavity_y_face = -cavity_y_at_ub / 2;
+    // Depth of the point inside the -X wall, for a clean union.
+    overlap = wall_thickness / 2;
 
     cluster_bottom_z = upper_bolt_z - max(inside_boss_od / 2, nut_holder_z / 2);
-    z_drop           = max(inside_boss_length, nut_holder_x);
-    z_anchor         = cluster_bottom_z - z_drop;
+    cluster_tip_x    = -cavity_x_at_ub / 2 + max(inside_boss_length, nut_holder_x);
 
-    // Anchor X must follow the cavity -X wall at z_anchor (which moves -X
-    // as z decreases due to the body taper). Using a constant cavity_x_face
-    // (computed at upper_bolt_z) puts the anchor in cavity air at lower Z,
-    // so the wedge tip splinters off from the body wall during printing.
-    // overlap pushes the anchor a hair into the wall material so the hull
-    // tip merges cleanly with the body wall.
-    overlap  = wall_thickness / 2;
-    anchor_x = wall_thickness - body_outer_x_at(z_anchor) / 2 - overlap;
+    // Drop that puts the steepest line of the underside, from the cluster's
+    // +X tip to the point in the -X wall, at chamfer_overhang_angle.
+    // That wall leans away by x_taper_rate / 2 per mm of drop, so:
+    //   run at zero drop + z_drop * x_taper_rate / 2 = z_drop * tan(angle)
+    x_taper_rate     = (body_x_bottom - body_x_top) / body_height;
+    run_at_zero_drop = cluster_tip_x + cavity_x_at(cluster_bottom_z) / 2 + overlap;
+    z_drop   = run_at_zero_drop / (tan(chamfer_overhang_angle) - x_taper_rate / 2);
+    z_anchor = cluster_bottom_z - z_drop;
 
-    y_min  = cavity_y_face;
-    y_max  = inside_boss_od / 2;
-    y_size = y_max - y_min;
+    // The point follows the cavity -X face at its own Z. Reusing the face
+    // from upper_bolt_z would leave the tip hanging in the cavity.
+    anchor_x = -cavity_x_at(z_anchor) / 2 - overlap;
 
     hull() {
         inside_cyl_boss();
         nut_holder();
-        // Y-aligned anchor strip at the cavity wall, lower Z. Spans the
-        // combined Y extent of cyl boss + nut holder.
-        translate([anchor_x, y_min, z_anchor])
-            cube([eps, y_size, eps]);
+        translate([anchor_x, 0, z_anchor])
+            cube(eps, center = true);
     }
 }
 
@@ -614,10 +639,11 @@ module screw_plates() {
 
 // Side nut holder block: rectangular block on the outer Y face of the rail
 // base (on the half-width plate's Y side), centered above the missing-half
-// of the screw plate. Sized in Z to match the upper nut holder; centered on
-// the rail in Z so the screw axis runs through the rail. The underside is
-// hulled down to the rail base bottom corner, producing a sloped self-
-// supporting print face — no support material needed under the block.
+// of the screw plate. Sized as the nut nook plus side_nut_holder_wall_thickness
+// on each Y and Z side; centered on the rail in Z so the screw axis runs
+// through the rail. The underside is
+// hulled down to the rail base bottom edge at the bed, producing a sloped
+// self-supporting print face — no support material needed under the block.
 module side_nut_holder() {
     r  = side_nut_holder_corner_r;
     hx = side_nut_holder_x_size / 2 - r;
@@ -632,8 +658,14 @@ module side_nut_holder() {
     box_y_center = side_nut_holder_y_inner
                    + screw_plate_half_y_dir * box_y_size / 2;
 
-    ay = side_nut_holder_y_inner;
-    az = rail_base_bot_z + rail_base_corner_r;
+    // Anchor strip on the bed plane, reaching in from the rail base outer Y
+    // face past the rail base bottom-corner rounding. The inner edge sits
+    // midway between the corner's tangent line (rail_base_corner_r) and the
+    // screw plate's inner edge (wall_thickness); landing on either one
+    // trips CGAL's union.
+    ay_span = (rail_base_corner_r + wall_thickness) / 2;
+    ay = side_nut_holder_y_inner - screw_plate_half_y_dir * ay_span / 2;
+    az = rail_base_bot_z + eps / 2;
 
     hull() {
         // Sharp truncated box: sharp inner-Y face + sharp Y-axis edges.
@@ -647,13 +679,13 @@ module side_nut_holder() {
                        side_nut_holder_y_center + screw_plate_half_y_dir * hy,
                        side_nut_holder_z_center + sz * hz])
                 sphere(r = r);
-        // Sharp anchor strip at the rail base outer face, just above the
-        // rail base bottom corner. Hull pulls the block's outer-bottom
-        // edge down to here along a flat self-supporting slope. Strip is
-        // sharp (no sphere) so the slope's bottom edge stays a hard line
-        // — rounding it would create an unprintable horizontal overhang.
+        // Sharp anchor strip on the bed at the rail base outer face. Hull
+        // pulls the block's outer-bottom edge down to here along a flat
+        // self-supporting slope (~38° from horizontal) and fills the rail
+        // base bottom-corner rounding under the block. Strip is sharp (no
+        // sphere) so the slope's bottom edge stays a hard line on the bed.
         translate([side_nut_holder_x_center, ay, az])
-            cube([side_nut_holder_x_size, eps, eps], center = true);
+            cube([side_nut_holder_x_size, ay_span, eps], center = true);
     }
 }
 
@@ -777,8 +809,8 @@ module screw_plate_holes() {
 module side_nut_nook_subtraction() {
     nut_av = hand_screw_nut_af / cos(30);
     nx = nut_av                + 2 * nut_nook_x_clear;   // X: hex AV + clearance
-    ny = hand_screw_nut_thick  + 2 * nut_nook_y_clear;   // Y: nut thickness + clearance
-    nz = hand_screw_nut_af     + 2 * nut_nook_z_clear;   // Z: hex AF + clearance
+    ny = side_nut_nook_y_size;                           // Y: nut thickness + clearance
+    nz = side_nut_nook_z_size;                           // Z: hex AF + clearance
 
     // Slot extends from -nx/2 (deepest into block) to well past the +X face
     // of the block (open for nut loading from +X).
@@ -797,12 +829,12 @@ module side_nut_nook_subtraction() {
     slope_x_run   = nz / (2 * sqrt(3));
 
     difference() {
-        translate([slot_x_center, side_nut_holder_y_center, side_nut_holder_z_center])
+        translate([slot_x_center, side_nut_nook_y_center, side_nut_holder_z_center])
             cube([slot_x_size, ny, nz], center = true);
         // Pentagon wedge: vertical back wall (lower half) + 60° slope
         // (upper half), solid all the way down to the slot floor so there
         // is no void behind the slope when printed.
-        translate([0, side_nut_holder_y_center, 0])
+        translate([0, side_nut_nook_y_center, 0])
             rotate([90, 0, 0])
                 linear_extrude(height = ny + 2 * eps, center = true)
                     polygon([
@@ -896,7 +928,7 @@ module long_arm() {
             top_boss_supported();
             // Inside cluster (cyl boss + nut holder) with self-supporting
             // taper. Hull blends the boss into the rectangular block and
-            // tapers both down to the cavity wall at 45° so they print
+            // tapers both down to a point on the cavity wall so they print
             // without support. Interior nut nook and bolt hole are still
             // subtracted below, so the nut pocket is preserved.
             inside_cluster_supported();
